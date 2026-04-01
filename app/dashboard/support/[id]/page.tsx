@@ -1,12 +1,13 @@
 'use client'
 
-import { useState, useEffect, use } from 'react'
+import { useState, useEffect, use, useCallback, useRef } from 'react'
 import { toast } from 'react-hot-toast'
 import Link from 'next/link'
-import { ArrowLeft, Send } from 'lucide-react'
+import { ArrowLeft, Send, Check, CheckCheck } from 'lucide-react'
+import { getPusherClient } from '@/lib/pusher-client'
 
 interface Message {
-    id: string; sender: string; message: string; createdAt: string
+    id: string; sender: string; message: string; createdAt: string; isRead: boolean
 }
 
 interface TicketData {
@@ -20,16 +21,115 @@ export default function TicketDetailPage({ params }: { params: Promise<{ id: str
     const [message, setMessage] = useState('')
     const [loading, setLoading] = useState(true)
     const [sending, setSending] = useState(false)
+    const messagesEndRef = useRef<HTMLDivElement>(null)
+
+    const scrollToBottom = () => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
 
     useEffect(() => {
-        fetch(`/api/tickets/${id}`)
-            .then(r => r.json())
-            .then(d => setTicket(d.ticket))
-            .finally(() => setLoading(false))
+        scrollToBottom()
+    }, [ticket?.messages?.length])
+
+    // Base64 Pop sound
+    const playPop = () => {
+        const audio = new Audio("data:audio/wav;base64,UklGRm4AAABXQVZFRm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSYAAAB8fX19fX19fX19fX19fX19fX2BgYGBgIGBf39/f3+Af39/f3+Af39/f39/f4CAgA==")
+        audio.volume = 0.5
+        audio.play().catch(() => {})
+    }
+
+    const markAsRead = useCallback(async () => {
+        try {
+            await fetch(`/api/tickets/${id}/read`, { method: 'POST' })
+        } catch (e) {
+            console.error('Failed to mark ticket as read:', id, e)
+        }
     }, [id])
+
+    useEffect(() => {
+        const abortController = new AbortController()
+
+        fetch(`/api/tickets/${id}`, { signal: abortController.signal })
+            .then(r => {
+                if (!r.ok) throw new Error('Failed to fetch ticket')
+                return r.json()
+            })
+            .then(d => {
+                if (abortController.signal.aborted) return
+                setTicket(d.ticket)
+                markAsRead()
+            })
+            .catch(err => {
+                if (err.name === 'AbortError') return
+                console.error(err)
+                toast.error('Failed to load ticket')
+                setTicket(null)
+            })
+            .finally(() => {
+                if (!abortController.signal.aborted) {
+                    setLoading(false)
+                }
+            })
+
+        return () => abortController.abort()
+    }, [id, markAsRead])
+
+    useEffect(() => {
+        if (!id) return;
+        
+        const pusherClient = getPusherClient()
+        if (!pusherClient) return;
+
+        const channel = pusherClient.subscribe(`ticket_${id}`)
+        
+        channel.bind('new-message', (newMessage: Message) => {
+            if (newMessage.sender === 'ADMIN') {
+                playPop()
+                markAsRead()
+            }
+            setTicket(prev => {
+                if (!prev) return prev;
+                // Stable deduplication using seconds-precision timestamp
+                const stableTime = newMessage.createdAt ? Math.floor(new Date(newMessage.createdAt).getTime() / 1000) : Math.floor(Date.now() / 1000);
+                const identifier = newMessage.id || `${newMessage.sender}-${stableTime}-${newMessage.message}`;
+                
+                const exists = prev.messages.some(m => {
+                    if (m.id && newMessage.id) return m.id === newMessage.id;
+                    const mTime = m.createdAt ? Math.floor(new Date(m.createdAt).getTime() / 1000) : 0;
+                    const mId = m.id || `${m.sender}-${mTime}-${m.message}`;
+                    return mId === identifier;
+                });
+                if (exists) return prev;
+                return { ...prev, messages: [...prev.messages, newMessage] }
+            })
+        })
+
+        channel.bind('messages-read', (data: { reader: string }) => {
+            if (data.reader === 'ADMIN') {
+                setTicket(prev => {
+                    if (!prev) return prev;
+                    return {
+                        ...prev,
+                        messages: prev.messages.map(m => m.sender === 'USER' ? { ...m, isRead: true } : m)
+                    }
+                })
+            }
+        })
+
+        channel.bind('ticket-updated', (data: { status: string }) => {
+            setTicket(prev => prev ? { ...prev, status: data.status } : prev)
+        })
+
+        return () => {
+            channel.unbind_all()
+            pusherClient.unsubscribe(`ticket_${id}`)
+        }
+    }, [id, markAsRead])
 
     const handleSend = async (e: React.FormEvent) => {
         e.preventDefault()
+        if (!message.trim()) return
+
         setSending(true)
         try {
             const res = await fetch(`/api/tickets/${id}`, {
@@ -39,7 +139,31 @@ export default function TicketDetailPage({ params }: { params: Promise<{ id: str
             })
             const data = await res.json()
             if (!res.ok) throw new Error(data.error)
-            setTicket(prev => prev ? { ...prev, messages: [...prev.messages, data.message] } : prev)
+            
+            setTicket(prev => {
+                if (!prev) return prev;
+                if (data?.message && Array.isArray(prev.messages)) {
+                    const newMessage = data.message;
+                    // Stable deduplication using seconds-precision timestamp
+                    const stableTime = newMessage.createdAt ? Math.floor(new Date(newMessage.createdAt).getTime() / 1000) : Math.floor(Date.now() / 1000);
+                    const identifier = newMessage.id || `${newMessage.sender}-${stableTime}-${newMessage.message}`;
+                    
+                    const exists = prev.messages.some(m => {
+                        if (m.id && newMessage.id) return m.id === newMessage.id;
+                        const mTime = m.createdAt ? Math.floor(new Date(m.createdAt).getTime() / 1000) : 0;
+                        const mId = m.id || `${m.sender}-${mTime}-${m.message}`;
+                        return mId === identifier;
+                    });
+                    if (exists) return prev;
+                    
+                    return {
+                        ...prev,
+                        messages: [...prev.messages, newMessage]
+                    }
+                }
+                return prev;
+            })
+            
             setMessage('')
             toast.success('Message sent!')
         } catch (err: unknown) {
@@ -84,12 +208,18 @@ export default function TicketDetailPage({ params }: { params: Promise<{ id: str
                                     {msg.sender === 'ADMIN' ? '🛡️ Admin' : 'You'}
                                 </div>
                                 <div style={{ fontSize: 14, lineHeight: 1.6 }}>{msg.message}</div>
-                                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, textAlign: 'right' }}>
+                                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4, display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 4 }}>
                                     {new Date(msg.createdAt).toLocaleString()}
+                                    {msg.sender === 'USER' && (
+                                        msg.isRead 
+                                            ? <CheckCheck size={14} style={{ color: '#34B7F1' }} /> 
+                                            : <Check size={14} />
+                                    )}
                                 </div>
                             </div>
                         </div>
                     ))}
+                    <div ref={messagesEndRef} />
                 </div>
             </div>
 

@@ -7,6 +7,7 @@ import { getSetting } from '@/lib/settings'
 import { sendTransactionNotification } from '@/lib/email'
 import { poolSchema } from '@/lib/validations'
 import { getMaturityDate, calculateSimpleInterest } from '@/lib/interest'
+import { getPusherServer } from '@/lib/pusher'
 
 export async function GET() {
     try {
@@ -223,6 +224,24 @@ export async function POST(request: Request) {
         }
 
         const expectedInterest = calculateSimpleInterest(amount, interestRate, durationMonths)
+
+        // Real-time update
+        try {
+            const pusher = getPusherServer();
+            // Fetch latest wallet for accurate balance in payload
+            const finalWallet = await prisma.wallet.findUnique({
+                where: { userId: user.id },
+                select: { balance: true }
+            });
+            
+            await pusher.trigger(`private-user_updates_${user.id}`, 'wallet-update', {
+                type: 'POOL_CREATED',
+                amount: amount,
+                balance: finalWallet?.balance.toString()
+            });
+        } catch (pusherErr) {
+            console.error('Pusher trigger failed (Pool):', pusherErr);
+        }
 
         return NextResponse.json({
             message: 'Pool created successfully',

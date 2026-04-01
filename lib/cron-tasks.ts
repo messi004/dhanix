@@ -1,6 +1,7 @@
 import prisma from './prisma';
 import { ethers, JsonRpcProvider, formatUnits, parseUnits } from 'ethers';
 import { sendTransactionNotification } from './email';
+import { getPusherServer } from './pusher';
 
 const USDT_ABI = [
     'function transfer(address to, uint256 amount) returns (bool)',
@@ -80,6 +81,18 @@ export async function processDeposits() {
                     deposit.amount.toString(),
                     `Your deposit of ${deposit.amount} USDT has been automatically confirmed by the blockchain and credited to your wallet.`
                 );
+
+                // Real-time update
+                try {
+                    const pusher = getPusherServer();
+                    await pusher.trigger(`private-user_updates_${deposit.userId}`, 'wallet-update', {
+                        type: 'DEPOSIT',
+                        amount: deposit.amount.toString(),
+                    });
+                } catch (pusherErr) {
+                    console.error('Pusher trigger failed (Deposit):', pusherErr);
+                }
+
                 confirmedCount++;
             }
         } catch (err) {
@@ -122,6 +135,18 @@ export async function processWithdrawals() {
                     withdrawal.amount.toString(),
                     `Your withdrawal of ${withdrawal.amount} USDT to address ${withdrawal.walletAddress} has been successfully sent to the blockchain.`
                 );
+
+                // Real-time update (SENT)
+                try {
+                    const pusher = getPusherServer();
+                    await pusher.trigger(`private-user_updates_${withdrawal.userId}`, 'wallet-update', {
+                        type: 'WITHDRAW_SENT',
+                        amount: withdrawal.amount.toString(),
+                    });
+                } catch (pusherErr) {
+                    console.error('Pusher trigger failed (Withdraw Sent):', pusherErr);
+                }
+
                 processedCount++;
             } else {
                 throw new Error('Transaction reverted');
@@ -145,6 +170,17 @@ export async function processWithdrawals() {
                 withdrawal.amount.toString(),
                 `Your withdrawal of ${withdrawal.amount} USDT failed to process on the blockchain and the amount has been refunded to your wallet.`
             );
+
+            // Real-time update (REFUND)
+            try {
+                const pusher = getPusherServer();
+                await pusher.trigger(`private-user_updates_${withdrawal.userId}`, 'wallet-update', {
+                    type: 'WITHDRAW_REFUND',
+                    amount: withdrawal.amount.toString(),
+                });
+            } catch (pusherErr) {
+                console.error('Pusher trigger failed (Withdraw Refund):', pusherErr);
+            }
         }
     }
     return { message: `Processed withdrawals`, handled: processedCount };
@@ -206,6 +242,18 @@ export async function processPoolMaturity() {
                 totalPayout.toFixed(2),
                 `Your staking pool of ${principal} USDT has successfully matured! Your principal plus ${interestEarned.toFixed(2)} USDT of interest has been credited to your wallet.`
             );
+
+            // Real-time update (MATURITY)
+            try {
+                const pusher = getPusherServer();
+                await pusher.trigger(`private-user_updates_${pool.userId}`, 'wallet-update', {
+                    type: 'POOL_MATURITY',
+                    amount: totalPayout.toFixed(2),
+                });
+            } catch (pusherErr) {
+                console.error('Pusher trigger failed (Pool Maturity):', pusherErr);
+            }
+
             maturedCount++;
         } catch (err: any) {
             console.error(`❌ [POOLS] Error processing pool ${pool.id}:`, err.message || err);

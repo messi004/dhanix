@@ -4,23 +4,37 @@ import { useState, useRef, useEffect } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'react-hot-toast'
-import { UserPlus, Eye, EyeOff, Mail, ShieldCheck } from 'lucide-react'
+import { UserPlus, Eye, EyeOff, Mail, ShieldCheck, Camera, CheckCircle2, ChevronRight } from 'lucide-react'
+import dynamic from 'next/dynamic'
 import { Suspense } from 'react'
 
+const FaceVerification = dynamic(() => import('@/components/auth/FaceVerification'), {
+    ssr: false,
+    loading: () => (
+        <div style={{ padding: 40, textAlign: 'center' }}>
+            <div className="spinner" style={{ margin: '0 auto 16px' }} />
+            <p style={{ color: 'var(--text-muted)' }}>Loading Face Verification...</p>
+        </div>
+    )
+})
+
 function RegisterForm() {
-    const [step, setStep] = useState<'email' | 'otp' | 'password'>('email')
+    const [step, setStep] = useState<'email' | 'otp' | 'password' | 'face'>('email')
     const [email, setEmail] = useState('')
     const [otp, setOtp] = useState('')
     const [password, setPassword] = useState('')
     const [showPassword, setShowPassword] = useState(false)
     const [loading, setLoading] = useState(false)
     const [countdown, setCountdown] = useState(0)
+    const [isMounted, setIsMounted] = useState(false)
+    const [consentForBiometrics, setConsentForBiometrics] = useState(false)
     const router = useRouter()
     const searchParams = useSearchParams()
     const ref = searchParams.get('ref') || ''
     const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
     useEffect(() => {
+        setIsMounted(true)
         return () => {
             if (timerRef.current) clearInterval(timerRef.current)
         }
@@ -83,21 +97,33 @@ function RegisterForm() {
         }
     }
 
-    const handleRegister = async (e: React.FormEvent) => {
-        e.preventDefault()
+    const handleRegister = async (faceDescriptors?: number[][]) => {
         setLoading(true)
         try {
             const res = await fetch('/api/auth/register', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ email, password, referralCode: ref || undefined }),
+                body: JSON.stringify({ 
+                    email, 
+                    password, 
+                    referralCode: ref || undefined,
+                    faceDescriptors,
+                    consentForBiometrics
+                }),
             })
             const data = await res.json()
-            if (!res.ok) throw new Error(data.error)
+            if (!res.ok) {
+                const error = new Error(data.error) as any
+                error.errorCode = data.errorCode
+                throw error
+            }
             toast.success('Registration successful!')
             router.push('/dashboard')
-        } catch (err: unknown) {
-            toast.error(err instanceof Error ? err.message : 'Registration failed')
+        } catch (err: any) {
+            toast.error(err.message || 'Registration failed')
+            if (err.errorCode === 'FACE_DUPLICATE') {
+                setStep('face') // Keep them on face step
+            }
         } finally {
             setLoading(false)
         }
@@ -123,8 +149,10 @@ function RegisterForm() {
         }
     }
 
+    if (!isMounted) return null
+
     return (
-        <div style={{
+        <div className="register-container" style={{
             minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center',
             padding: 24, background: 'radial-gradient(ellipse at top, rgba(124,58,237,0.06) 0%, #f8f9fc 50%)',
         }}>
@@ -145,20 +173,20 @@ function RegisterForm() {
 
                 {/* Step indicators */}
                 <div style={{ display: 'flex', gap: 8, marginBottom: 28, justifyContent: 'center' }}>
-                    {['Email', 'Verify', 'Password'].map((label, i) => {
-                        const stepIndex = { email: 0, otp: 1, password: 2 }[step]
+                    {['Email', 'Verify', 'Password', 'Face'].map((label, i) => {
+                        const stepIndex = { email: 0, otp: 1, password: 2, face: 3 }[step]
                         const active = i <= stepIndex
                         return (
                             <div key={label} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <div style={{
-                                    width: 28, height: 28, borderRadius: '50%', fontSize: 12, fontWeight: 700,
+                                    width: 24, height: 24, borderRadius: '50%', fontSize: 10, fontWeight: 700,
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     background: active ? 'var(--accent-gradient)' : 'var(--bg-primary)',
                                     color: active ? 'white' : 'var(--text-muted)',
                                     border: `1px solid ${active ? 'transparent' : 'var(--border-color)'}`,
                                 }}>{i + 1}</div>
-                                <span style={{ fontSize: 12, fontWeight: 600, color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}>{label}</span>
-                                {i < 2 && <div style={{ width: 20, height: 1, background: active ? 'var(--accent-primary)' : 'var(--border-color)', margin: '0 2px' }} />}
+                                <span style={{ fontSize: 11, fontWeight: 600, color: active ? 'var(--text-primary)' : 'var(--text-muted)' }}>{label}</span>
+                                {i < 3 && <div style={{ width: 12, height: 1, background: active ? 'var(--accent-primary)' : 'var(--border-color)', margin: '0 2px' }} />}
                             </div>
                         )
                     })}
@@ -215,9 +243,9 @@ function RegisterForm() {
                     </form>
                 )}
 
-                {/* Step 3: Password & Register */}
+                {/* Step 3: Password & move to Face */}
                 {step === 'password' && (
-                    <form onSubmit={handleRegister} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    <form onSubmit={(e) => { e.preventDefault(); setStep('face') }} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                         <div style={{ textAlign: 'center', marginBottom: 8 }}>
                             <div style={{
                                 display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 14px',
@@ -240,17 +268,31 @@ function RegisterForm() {
                             </div>
                         </div>
 
-                        {ref && (
-                            <div className="input-group">
-                                <label>Referral Code</label>
-                                <input className="input" value={ref} readOnly style={{ opacity: 0.7 }} />
-                            </div>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10, marginTop: 4 }}>
+                            <input 
+                                type="checkbox" 
+                                id="biometric-consent" 
+                                checked={consentForBiometrics} 
+                                onChange={e => setConsentForBiometrics(e.target.checked)} 
+                                style={{ marginTop: 4, cursor: 'pointer' }}
+                            />
+                            <label htmlFor="biometric-consent" style={{ fontSize: 13, color: 'var(--text-secondary)', cursor: 'pointer', lineHeight: 1.5 }}>
+                                I consent to the processing of my biometric data (facial descriptors) for the purpose of identity verification and account security.
+                            </label>
+                        </div>
 
-                        <button type="submit" className="btn btn-primary btn-lg" disabled={loading} style={{ width: '100%', marginTop: 8 }}>
-                            {loading ? <span className="spinner" /> : <><UserPlus size={18} /> Create Account</>}
+                        <button type="submit" className="btn btn-primary btn-lg" disabled={loading || !consentForBiometrics} style={{ width: '100%', marginTop: 8 }}>
+                            Continue to Face Verification <ChevronRight size={18} />
                         </button>
                     </form>
+                )}
+
+                {/* Step 4: Face Verification */}
+                {step === 'face' && (
+                    <FaceVerification 
+                        onComplete={(descriptors) => handleRegister(descriptors)}
+                        onCancel={() => setStep('password')}
+                    />
                 )}
 
                 <p style={{ textAlign: 'center', marginTop: 24, fontSize: 14, color: 'var(--text-secondary)' }}>

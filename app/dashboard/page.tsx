@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import Link from 'next/link'
 import { Wallet, Layers, TrendingUp, Users, ArrowUpRight, ArrowDownRight } from 'lucide-react'
+import { getPusherClient } from '@/lib/pusher-client'
 
 interface DashboardData {
     balance: string
@@ -22,13 +23,55 @@ interface DashboardData {
 export default function DashboardPage() {
     const [data, setData] = useState<DashboardData | null>(null)
     const [loading, setLoading] = useState(true)
+    const [userId, setUserId] = useState<string | null>(null)
 
-    useEffect(() => {
+    const fetchDashboardData = useCallback(() => {
         fetch('/api/dashboard')
-            .then(r => r.json())
+            .then(r => {
+                if (!r.ok) throw new Error('Failed to fetch dashboard data')
+                return r.json()
+            })
             .then(setData)
+            .catch(err => {
+                console.error('Dashboard fetch error:', err)
+                setData(null)
+            })
             .finally(() => setLoading(false))
     }, [])
+
+    useEffect(() => {
+        // Initial fetch
+        fetchDashboardData()
+
+        // Get user for channel
+        fetch('/api/auth/me')
+            .then(r => {
+                if (!r.ok) throw new Error('Auth fetch failed')
+                return r.json()
+            })
+            .then(d => setUserId(d.user?.id))
+            .catch(err => console.error('Dashboard auth fetch error:', err))
+    }, [fetchDashboardData])
+
+    useEffect(() => {
+        if (!userId) return
+
+        const pusherClient = getPusherClient()
+        if (!pusherClient) return
+
+        const channelName = `private-user_updates_${userId}`
+        const channel = pusherClient.subscribe(channelName)
+
+        channel.bind('wallet-update', () => {
+            console.log('[Dashboard] Wallet update received, refetching...')
+            fetchDashboardData()
+        })
+
+        return () => {
+            channel.unbind_all()
+            pusherClient.unsubscribe(channelName)
+        }
+    }, [userId, fetchDashboardData])
 
     if (loading) return <div className="loading-page"><div className="spinner" /></div>
 

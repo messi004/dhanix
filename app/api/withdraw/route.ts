@@ -6,6 +6,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { getSetting } from '@/lib/settings'
 import { withdrawSchema } from '@/lib/validations'
 import { sendUSDT } from '@/lib/blockchain'
+import { getPusherServer } from '@/lib/pusher'
 
 export async function GET() {
     try {
@@ -128,6 +129,31 @@ export async function POST(request: Request) {
                     data: { txHash: result.txHash, status: 'SENT' },
                 })
             }
+        }
+
+        // Real-time update
+        try {
+            const pusher = getPusherServer();
+            // Fetch latest wallet for accurate balance in payload
+            const finalWallet = await prisma.wallet.findUnique({
+                where: { userId: user.id },
+                select: { balance: true }
+            });
+            
+            // Set type based on whether auto-send succeeded
+            let eventType = 'WITHDRAW_REQUESTED';
+            const freshWithdrawal = await prisma.withdraw.findUnique({ where: { id: withdrawal.id } });
+            if (freshWithdrawal?.status === 'SENT') {
+                eventType = 'WITHDRAW_SENT';
+            }
+
+            await pusher.trigger(`private-user_updates_${user.id}`, 'wallet-update', {
+                type: eventType,
+                amount: amount,
+                newBalance: finalWallet?.balance.toString()
+            });
+        } catch (pusherErr) {
+            console.error('Pusher trigger failed (Withdraw):', pusherErr);
         }
 
         return NextResponse.json({
