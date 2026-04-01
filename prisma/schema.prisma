@@ -3,7 +3,147 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
+  provider = "postgresql"
+}
+
+model User {
+  id                String        @id @default(cuid())
+  email             String        @unique
+  password          String
+  referralCode      String        @unique
+  referredBy        String?
+  role              Role          @default(USER)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  deposits          Deposit[]
+  pools             Pool[]
+  referralsReceived Referral[]    @relation("Referred")
+  referralsGiven    Referral[]    @relation("Referrer")
+  tickets           Ticket[]
+  transactions      Transaction[]
+  wallet            Wallet?
+  withdrawals       Withdraw[]
+  // Biometric verification data
+  // faceDescriptors is a Json array of 128d face recognition vectors
+  faceVerified      Boolean       @default(false)
+  faceDescriptors   Json?
+}
+
+model Wallet {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  balance   Decimal  @default(0) @db.Decimal(18, 8)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Deposit {
+  id        String        @id @default(cuid())
+  userId    String
+  amount    Decimal       @db.Decimal(18, 8)
+  address   String
+  txHash    String?
+  status    DepositStatus @default(PENDING)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Withdraw {
+  id            String         @id @default(cuid())
+  userId        String
+  amount        Decimal        @db.Decimal(18, 8)
+  walletAddress String
+  txHash        String?
+  status        WithdrawStatus @default(PENDING)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Pool {
+  id           String     @id @default(cuid())
+  userId       String
+  amount       Decimal    @db.Decimal(18, 8)
+  interestRate Decimal    @default(12.00) @db.Decimal(5, 2)
+  startDate    DateTime   @default(now())
+  endDate      DateTime
+  status       PoolStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Referral {
+  id             String   @id @default(cuid())
+  referrerId     String
+  referredUserId String
+  rewardAmount   Decimal  @db.Decimal(18, 8)
+  createdAt      DateTime @default(now())
+  referredUser   User     @relation("Referred", fields: [referredUserId], references: [id], onDelete: Cascade)
+  referrer       User     @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
+}
+
+model Transaction {
+  id          String          @id @default(cuid())
+  userId      String
+  type        TransactionType
+  amount      Decimal         @db.Decimal(18, 8)
+  referenceId String?
+  description String?
+  createdAt   DateTime        @default(now())
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Ticket {
+  id        String          @id @default(cuid())
+  userId    String
+  subject   String
+  status    TicketStatus    @default(OPEN)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages  TicketMessage[]
+}
+
+model TicketMessage {
+  id        String     @id @default(cuid())
+  ticketId  String
+  sender    SenderType
+  message   String
+  createdAt DateTime   @default(now())
+  isRead    Boolean    @default(false)
+  ticket    Ticket     @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+}
+
+model Settings {
+  id    String @id @default(cuid())
+  key   String @unique
+  value String
+
+  @@map("settings")
+}
+
+model Otp {
+  id        String   @id @default(cuid())
+  email     String
+  code      String
+  expiresAt DateTime
+  verified  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([email, code])
+}
+
+model ContactMessage {
+  id        String   @id @default(cuid())
+  name      String?
+  email     String
+  message   String
+  createdAt DateTime @default(now())
+  replied   Boolean  @default(false)
+  replyText String?
 }
 
 enum Role {
@@ -47,148 +187,4 @@ enum TransactionType {
 enum SenderType {
   USER
   ADMIN
-}
-
-model User {
-  id           String   @id @default(cuid())
-  email        String   @unique
-  password     String
-  referralCode String   @unique
-  referredBy   String?
-  role         Role     @default(USER)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
-
-  wallet       Wallet?
-  deposits     Deposit[]
-  withdrawals  Withdraw[]
-  pools        Pool[]
-  transactions Transaction[]
-  tickets      Ticket[]
-  referralsGiven  Referral[] @relation("Referrer")
-  referralsReceived Referral[] @relation("Referred")
-}
-
-model Wallet {
-  id        String   @id @default(cuid())
-  userId    String   @unique
-  balance   Decimal  @default(0) @db.Decimal(18, 8)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model Deposit {
-  id        String        @id @default(cuid())
-  userId    String
-  amount    Decimal       @db.Decimal(18, 8)
-  address   String
-  txHash    String?
-  status    DepositStatus @default(PENDING)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model Withdraw {
-  id            String         @id @default(cuid())
-  userId        String
-  amount        Decimal        @db.Decimal(18, 8)
-  walletAddress String
-  txHash        String?
-  status        WithdrawStatus @default(PENDING)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model Pool {
-  id           String     @id @default(cuid())
-  userId       String
-  amount       Decimal    @db.Decimal(18, 8)
-  interestRate Decimal    @db.Decimal(5, 2) @default(12.00)
-  startDate    DateTime   @default(now())
-  endDate      DateTime
-  status       PoolStatus @default(ACTIVE)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model Referral {
-  id             String   @id @default(cuid())
-  referrerId     String
-  referredUserId String
-  rewardAmount   Decimal  @db.Decimal(18, 8)
-  createdAt      DateTime @default(now())
-
-  referrer     User @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
-  referredUser User @relation("Referred", fields: [referredUserId], references: [id], onDelete: Cascade)
-}
-
-model Transaction {
-  id          String          @id @default(cuid())
-  userId      String
-  type        TransactionType
-  amount      Decimal         @db.Decimal(18, 8)
-  referenceId String?
-  description String?
-  createdAt   DateTime        @default(now())
-
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-}
-
-model Ticket {
-  id        String       @id @default(cuid())
-  userId    String
-  subject   String
-  status    TicketStatus @default(OPEN)
-  createdAt DateTime     @default(now())
-  updatedAt DateTime     @updatedAt
-
-  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  messages TicketMessage[]
-}
-
-model TicketMessage {
-  id        String     @id @default(cuid())
-  ticketId  String
-  sender    SenderType
-  message   String
-  createdAt DateTime   @default(now())
-
-  ticket Ticket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
-}
-
-model Settings {
-  id    String @id @default(cuid())
-  key   String @unique
-  value String
-
-  @@map("settings")
-}
-
-model Otp {
-  id        String   @id @default(cuid())
-  email     String
-  code      String
-  expiresAt DateTime
-  verified  Boolean  @default(false)
-  createdAt DateTime @default(now())
-
-  @@index([email, code])
-}
-
-model ContactMessage {
-  id        String   @id @default(cuid())
-  name      String?
-  email     String
-  message   String
-  replied   Boolean  @default(false)
-  replyText String?
-  createdAt DateTime @default(now())
 }

@@ -4,6 +4,12 @@ export const registerSchema = z.object({
     email: z.string().email('Invalid email address'),
     password: z.string().min(8, 'Password must be at least 8 characters'),
     referralCode: z.string().optional(),
+    // Face descriptors are stored as a nested array of numbers (128d vectors)
+    // Used for duplicate account prevention and security verification.
+    faceDescriptors: z.array(z.array(z.number())).optional(),
+    consentForBiometrics: z.boolean({
+        message: 'You must consent to biometric processing',
+    }).refine(val => val === true, 'You must consent to biometric processing'),
 })
 
 export const loginSchema = z.object({

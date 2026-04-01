@@ -8,6 +8,7 @@ import {
     LayoutDashboard, Users, ArrowDownCircle, ArrowUpCircle,
     Layers, History, LifeBuoy, Settings, LogOut, Menu, X, Shield, Activity, Mail
 } from 'lucide-react'
+import { getPusherClient } from '@/lib/pusher-client'
 
 interface User {
     id: string; email: string; role: string
@@ -30,27 +31,96 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     const [user, setUser] = useState<User | null>(null)
     const [loading, setLoading] = useState(true)
     const [sidebarOpen, setSidebarOpen] = useState(false)
+    const [unreadMessagesCount, setUnreadMessagesCount] = useState(0)
     const router = useRouter()
     const pathname = usePathname()
 
     const fetchUser = useCallback(async () => {
         try {
+            console.log('[AdminLayout] Fetching user session...');
             const res = await fetch('/api/auth/me')
-            if (!res.ok) throw new Error()
+            if (!res.ok) {
+                console.warn(`[AdminLayout] Session fetch failed with status: ${res.status}`);
+                throw new Error('Not authenticated')
+            }
             const data = await res.json()
-            if (data.user?.role !== 'ADMIN') {
+            const userRole = data.user?.role;
+            
+            console.log(`[AdminLayout] Session verified. User Role: "${userRole}"`);
+
+            if (userRole !== 'ADMIN') {
+                console.error(`[AdminLayout] Unauthorized access attempt. Role "${userRole}" is not "ADMIN". Redirecting to dashboard.`);
                 router.push('/dashboard')
                 return
             }
             setUser(data.user)
-        } catch {
+        } catch (err: any) {
+            console.error('AdminLayout fetchUser error:', err)
             router.push('/login')
         } finally {
             setLoading(false)
         }
     }, [router])
 
-    useEffect(() => { fetchUser() }, [fetchUser])
+    useEffect(() => { 
+        fetchUser() 
+    }, [fetchUser])
+
+    useEffect(() => {
+        if (!user) return;
+
+        const abortController = new AbortController()
+        const pusherClient = getPusherClient()
+        if (!pusherClient) return;
+
+        let isSubscribed = false;
+        let mounted = true;
+
+        // Fetch initial unread count then subscribe
+        fetch('/api/admin?resource=stats', { signal: abortController.signal })
+            .then(async r => {
+                if (!r.ok) {
+                    const text = await r.text().catch(() => 'No response body');
+                    throw new Error(`Admin stats fetch failed (${r.status}): ${text}`);
+                }
+                return r.json()
+            })
+            .then(data => {
+                if (!mounted) return;
+
+                if (data.unreadMessagesCount !== undefined) {
+                    setUnreadMessagesCount(data.unreadMessagesCount)
+                }
+                
+                // Now attach Pusher listeners AFTER we have the initial count
+                const channel = pusherClient.subscribe('admin-tickets')
+                isSubscribed = true;
+                
+                channel.bind('ticket-updated', (data: { sender?: string; isNewMessage?: boolean }) => {
+                    if (data.sender === 'USER' && data.isNewMessage) {
+                        setUnreadMessagesCount(prev => prev + 1)
+                    }
+                })
+
+                channel.bind('unread-count-reset', (data: { unreadCount: number }) => {
+                    if (data.unreadCount !== undefined) {
+                        setUnreadMessagesCount(data.unreadCount)
+                    }
+                })
+            })
+            .catch(err => {
+                if (err.name === 'AbortError') return;
+                console.error('Failed to fetch admin stats:', err)
+            })
+
+        return () => {
+            mounted = false;
+            abortController.abort()
+            if (isSubscribed) {
+                pusherClient.unsubscribe('admin-tickets')
+            }
+        }
+    }, [user])
 
     const handleLogout = async () => {
         await fetch('/api/auth/logout', { method: 'POST' })
@@ -106,7 +176,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                                 background: isActive ? 'rgba(239,68,68,0.08)' : 'transparent',
                             }}>
                                 <Icon size={18} style={{ color: isActive ? 'var(--danger)' : '#9ca3af' }} />
-                                {item.label}
+                                <span style={{ flex: 1 }}>{item.label}</span>
+                                {item.href === '/admin/tickets' && unreadMessagesCount > 0 && (
+                                    <span className="badge badge-danger" style={{ fontSize: 10, padding: '2px 6px' }}>{unreadMessagesCount}</span>
+                                )}
                             </Link>
                         )
                     })}

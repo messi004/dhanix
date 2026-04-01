@@ -14,11 +14,20 @@ export async function GET() {
 
         const tickets = await prisma.ticket.findMany({
             where: { userId: user.id },
-            include: { _count: { select: { messages: true } } },
+            include: { 
+                _count: { select: { messages: true } },
+                messages: { where: { sender: 'ADMIN', isRead: false }, select: { id: true } }
+            },
             orderBy: { createdAt: 'desc' },
         })
 
-        return NextResponse.json({ tickets })
+        const ticketsWithUnread = tickets.map(t => ({
+            ...t,
+            unreadCount: t.messages.length,
+            messages: undefined
+        }))
+
+        return NextResponse.json({ tickets: ticketsWithUnread, userId: user.id })
     } catch (error) {
         console.error('Tickets error:', error)
         return NextResponse.json({ error: 'Internal server error' }, { status: 500 })

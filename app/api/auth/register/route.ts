@@ -3,8 +3,12 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { hashPassword, signToken, generateReferralCode } from '@/lib/auth'
+import { isDuplicateFace } from '@/lib/face'
 import { registerSchema } from '@/lib/validations'
 import { sendWelcomeEmail } from '@/lib/email'
+
+const FACE_DUPLICATE_THRESHOLD = 0.55;
+const FACE_CHECK_BATCH_SIZE = 100;
 
 export async function POST(request: Request) {
     try {
@@ -18,7 +22,14 @@ export async function POST(request: Request) {
             )
         }
 
-        const { email, password, referralCode } = parsed.data
+        const { email, password, referralCode, faceDescriptors, consentForBiometrics } = parsed.data
+
+        if (faceDescriptors && faceDescriptors.length > 0 && !consentForBiometrics) {
+            return NextResponse.json(
+                { error: 'Biometric consent is required when providing face data.' },
+                { status: 400 }
+            )
+        }
 
         // Check OTP verification
         const verifiedOtp = await prisma.otp.findFirst({
@@ -44,6 +55,44 @@ export async function POST(request: Request) {
                 { error: 'Email already registered' },
                 { status: 400 }
             )
+        }
+
+        // Check for duplicate face if descriptors provided
+        if (faceDescriptors && faceDescriptors.length > 0) {
+            let skip = 0;
+            let hasMore = true;
+
+            while (hasMore) {
+                const verifiedUsers = await (prisma.user as any).findMany({
+                    where: { faceVerified: true },
+                    select: { id: true, faceDescriptors: true },
+                    take: FACE_CHECK_BATCH_SIZE,
+                    skip: skip,
+                })
+
+                if (verifiedUsers.length === 0) {
+                    hasMore = false;
+                    break;
+                }
+
+                for (const u of verifiedUsers) {
+                    if (u.faceDescriptors) {
+                        const existing = u.faceDescriptors as number[][]
+                        if (isDuplicateFace(faceDescriptors, existing, FACE_DUPLICATE_THRESHOLD)) {
+                            return NextResponse.json(
+                                { 
+                                    error: 'Face already registered with another account.',
+                                    errorCode: 'FACE_DUPLICATE'
+                                },
+                                { status: 400 }
+                            )
+                        }
+                    }
+                }
+
+                skip += FACE_CHECK_BATCH_SIZE;
+                if (verifiedUsers.length < FACE_CHECK_BATCH_SIZE) hasMore = false;
+            }
         }
 
         // Validate referral code if provided
@@ -81,6 +130,10 @@ export async function POST(request: Request) {
                         balance: 0,
                     },
                 },
+                // @ts-ignore
+                faceDescriptors: faceDescriptors || undefined,
+                // @ts-ignore
+                faceVerified: !!faceDescriptors && faceDescriptors.length > 0,
             },
             select: {
                 id: true,

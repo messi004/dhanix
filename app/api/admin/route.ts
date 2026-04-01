@@ -5,6 +5,7 @@ import prisma from '@/lib/prisma'
 import { getCurrentUser } from '@/lib/auth'
 import { getSettings, updateSetting } from '@/lib/settings'
 import { sendTransactionNotification } from '@/lib/email'
+import { getPusherServer } from '@/lib/pusher'
 
 // Middleware to check admin
 async function requireAdmin() {
@@ -27,12 +28,13 @@ export async function GET(request: Request) {
     try {
         switch (resource) {
             case 'stats': {
-                const [users, deposits, withdrawals, pools, tickets] = await Promise.all([
+                const [users, deposits, withdrawals, pools, tickets, unreadMessages] = await Promise.all([
                     prisma.user.count(),
                     prisma.deposit.aggregate({ where: { status: 'CONFIRMED' }, _sum: { amount: true }, _count: true }),
                     prisma.withdraw.aggregate({ where: { status: 'SENT' }, _sum: { amount: true }, _count: true }),
                     prisma.pool.aggregate({ where: { status: 'ACTIVE' }, _sum: { amount: true }, _count: true }),
                     prisma.ticket.count({ where: { status: { in: ['OPEN', 'PENDING'] } } }),
+                    prisma.ticketMessage.count({ where: { sender: 'USER', isRead: false } }),
                 ])
                 return NextResponse.json({
                     totalUsers: users,
@@ -43,6 +45,7 @@ export async function GET(request: Request) {
                     totalPools: pools._count,
                     poolVolume: pools._sum?.amount?.toString() || '0',
                     openTickets: tickets,
+                    unreadMessagesCount: unreadMessages,
                 })
             }
             case 'users': {
@@ -93,11 +96,20 @@ export async function GET(request: Request) {
                     include: {
                         user: { select: { email: true } },
                         _count: { select: { messages: true } },
+                        messages: {
+                            where: { sender: 'USER', isRead: false },
+                            select: { id: true }
+                        }
                     },
                     orderBy: { createdAt: 'desc' },
                     take: 50,
                 })
-                return NextResponse.json({ tickets })
+                const ticketsWithUnread = tickets.map(t => ({
+                    ...t,
+                    unreadCount: t.messages.length,
+                    messages: undefined
+                }))
+                return NextResponse.json({ tickets: ticketsWithUnread })
             }
             case 'settings': {
                 const settings = await getSettings()
@@ -215,10 +227,28 @@ export async function POST(request: Request) {
                 return NextResponse.json({ message: 'Withdrawal rejected and refunded' })
             }
             case 'close-ticket': {
-                await prisma.ticket.update({
+                const updatedTicket = await prisma.ticket.update({
                     where: { id: body.ticketId },
                     data: { status: 'CLOSED' },
                 })
+                
+                // Trigger UI update for list views and detail page
+                const payload = { ticketId: updatedTicket.id, status: 'CLOSED' }
+                const pusher = getPusherServer()
+                const pushPromises = [
+                    pusher.trigger(`user_tickets_${updatedTicket.userId}`, 'ticket-updated', payload),
+                    pusher.trigger('admin-tickets', 'ticket-updated', payload),
+                    pusher.trigger(`ticket_${updatedTicket.id}`, 'ticket-updated', payload)
+                ]
+                await Promise.allSettled(pushPromises).then(results => {
+                    results.forEach((res, index) => {
+                        if (res.status === 'rejected') {
+                            const errContext = index === 0 ? `user_tickets_${updatedTicket.userId}` : index === 1 ? 'admin-tickets' : `ticket_${updatedTicket.id}`;
+                            console.error(`Pusher trigger failed for ${errContext}:`, res.reason)
+                        }
+                    })
+                })
+
                 return NextResponse.json({ message: 'Ticket closed' })
             }
             case 'update-settings': {

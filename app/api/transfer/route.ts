@@ -6,6 +6,7 @@ import { getCurrentUser } from '@/lib/auth'
 import { transferSchema } from '@/lib/validations'
 import { sendTransferSentEmail, sendTransferReceivedEmail } from '@/lib/email'
 import { TransactionType } from '@prisma/client'
+import { getPusherServer } from '@/lib/pusher'
 
 export async function POST(request: Request) {
     try {
@@ -94,6 +95,23 @@ export async function POST(request: Request) {
         // Send notifications (do not await so API responds fast)
         sendTransferSentEmail(user.email, recipient.email, amount).catch(console.error)
         sendTransferReceivedEmail(recipient.email, user.email, amount).catch(console.error)
+
+        // Real-time updates
+        try {
+            const pusher = getPusherServer();
+            // Update sender
+            await pusher.trigger(`private-user_updates_${user.id}`, 'wallet-update', {
+                type: 'TRANSFER_SENT',
+                amount: amount,
+            });
+            // Update recipient
+            await pusher.trigger(`private-user_updates_${recipient.id}`, 'wallet-update', {
+                type: 'TRANSFER_RECEIVED',
+                amount: amount,
+            });
+        } catch (pusherErr) {
+            console.error('Pusher trigger failed (Transfer):', pusherErr);
+        }
 
         return NextResponse.json({ message: 'Transfer successful' })
 

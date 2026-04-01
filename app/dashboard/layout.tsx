@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import Link from 'next/link'
 import { useRouter, usePathname } from 'next/navigation'
 import { toast } from 'react-hot-toast'
@@ -8,6 +8,7 @@ import {
     LayoutDashboard, Wallet, ArrowDownCircle, ArrowUpCircle,
     Layers, History, Users, LifeBuoy, LogOut, Menu, X, Send
 } from 'lucide-react'
+import { getPusherClient } from '@/lib/pusher-client'
 
 interface User {
     id: string
@@ -32,16 +33,48 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     const [user, setUser] = useState<User | null>(null)
     const [loading, setLoading] = useState(true)
     const [sidebarOpen, setSidebarOpen] = useState(false)
+    const [unreadCount, setUnreadCount] = useState(0)
     const router = useRouter()
     const pathname = usePathname()
+    const pathnameRef = useRef(pathname)
+
+    useEffect(() => {
+        pathnameRef.current = pathname
+    }, [pathname])
 
     const fetchUser = useCallback(async () => {
         try {
+            console.log('[DashboardLayout] Fetching user session...');
             const res = await fetch('/api/auth/me')
-            if (!res.ok) throw new Error('Not authenticated')
+            if (!res.ok) {
+                console.warn(`[DashboardLayout] Session fetch failed with status: ${res.status}`);
+                throw new Error('Not authenticated')
+            }
             const data = await res.json()
+            const userRole = data.user?.role;
+
+            console.log(`[DashboardLayout] Session verified. User Role: "${userRole}"`);
+
+            if (userRole === 'ADMIN') {
+                console.warn('[DashboardLayout] Admin user detected on user dashboard. Redirecting to admin panel...');
+                router.push('/admin')
+                return
+            }
+
             setUser(data.user)
-        } catch {
+            
+            // Fetch initial unread count
+            fetch('/api/tickets')
+              .then(r => r.json())
+              .then(d => {
+                  if (d.tickets) {
+                      const unread = d.tickets.reduce((acc: number, t: any) => acc + (t.unreadCount || 0), 0)
+                      setUnreadCount(unread)
+                  }
+              })
+              .catch(() => {})
+        } catch (err: any) {
+            console.error('DashboardLayout fetchUser error:', err)
             router.push('/login')
         } finally {
             setLoading(false)
@@ -51,6 +84,43 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     useEffect(() => {
         fetchUser()
     }, [fetchUser])
+
+    useEffect(() => {
+        if (!user?.id) return;
+        
+        const pusherClient = getPusherClient()
+        if (!pusherClient) return;
+
+        const channelName = `user_tickets_${user.id}`
+        const channel = pusherClient.subscribe(channelName)
+        
+        channel.bind('ticket-updated', (data: { sender?: string; messageCountIncrement?: number; unreadCount?: number; isNewMessage?: boolean }) => {
+            // If the user read the messages, we might get a explicit reset or we can refetch
+            if (data.unreadCount !== undefined) {
+                setUnreadCount(data.unreadCount)
+            } else if (data.sender === 'ADMIN') {
+                const increment = Math.max(0, Number(data.messageCountIncrement) || 1)
+                setUnreadCount(prev => prev + increment)
+                // Play sound if not on the support page AND it's a new message
+                if (!pathnameRef.current?.includes('/dashboard/support') && data.isNewMessage) {
+                    const audio = new Audio("data:audio/wav;base64,UklGRm4AAABXQVZFRm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YSYAAAB8fX19fX19fX19fX19fX19fX2BgYGBgIGBf39/f3+Af39/f3+Af39/f39/f4CAgA==")
+                    audio.volume = 0.3
+                    audio.play().catch(() => {})
+                }
+            }
+        })
+
+        channel.bind('unread-count-reset', (data: { unreadCount: number }) => {
+            if (data.unreadCount !== undefined) {
+                setUnreadCount(data.unreadCount)
+            }
+        })
+
+        return () => {
+            channel.unbind_all()
+            pusherClient.unsubscribe(channelName)
+        }
+    }, [user?.id])
 
     const handleLogout = async () => {
         await fetch('/api/auth/logout', { method: 'POST' })
@@ -116,7 +186,10 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 transition: 'all 0.2s',
                             }}>
                                 <Icon size={18} style={{ color: isActive ? 'var(--accent-primary)' : '#9ca3af' }} />
-                                {item.label}
+                                <span style={{ flex: 1 }}>{item.label}</span>
+                                {item.href === '/dashboard/support' && unreadCount > 0 && (
+                                    <span className="badge badge-danger" style={{ fontSize: 10, padding: '2px 6px' }}>{unreadCount}</span>
+                                )}
                             </Link>
                         )
                     })}
@@ -141,9 +214,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     background: '#ffffff',
                 }} className="mobile-header">
                     <button onClick={() => setSidebarOpen(true)} style={{
-                        background: 'none', border: 'none', color: '#1a1a2e', cursor: 'pointer'
+                        background: 'none', border: 'none', color: '#1a1a2e', cursor: 'pointer', position: 'relative'
                     }}>
                         <Menu size={24} />
+                        {unreadCount > 0 && (
+                            <span style={{
+                                position: 'absolute', top: -2, right: -2, width: 8, height: 8,
+                                borderRadius: '50%', background: 'var(--danger)', border: '2px solid #fff'
+                            }} />
+                        )}
                     </button>
                     <span style={{ fontWeight: 800, fontSize: 18, color: '#1a1a2e' }}>Dhanix</span>
                     <div style={{ width: 24 }} />

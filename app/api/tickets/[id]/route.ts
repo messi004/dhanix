@@ -81,10 +81,33 @@ export async function POST(
         })
 
         // Update ticket status
+        const status = user.role === 'ADMIN' ? 'PENDING' : 'OPEN';
         await prisma.ticket.update({
             where: { id },
-            data: { status: user.role === 'ADMIN' ? 'PENDING' : 'OPEN' },
+            data: { status },
         })
+
+        const payload = { 
+            ticketId: id, 
+            status, 
+            sender: message.sender, 
+            messageCountIncrement: 1, 
+            isNewMessage: true
+        };
+        
+        const { getPusherServer } = await import('@/lib/pusher');
+        const pusherServer = getPusherServer();
+        const pushPromises = [
+            pusherServer.trigger(`user_tickets_${ticket.userId}`, 'ticket-updated', payload),
+            pusherServer.trigger('admin-tickets', 'ticket-updated', payload),
+            pusherServer.trigger(`ticket_${id}`, 'new-message', message)
+        ];
+        const pushResults = await Promise.allSettled(pushPromises);
+        pushResults.forEach((result, idx) => {
+            if (result.status === "rejected") {
+                console.error(`Pusher trigger ${idx} failed:`, result.reason);
+            }
+        });
 
         return NextResponse.json({ message })
     } catch (error) {
